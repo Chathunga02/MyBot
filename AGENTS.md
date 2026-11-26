@@ -1,3 +1,4 @@
+
 # AGENTS.md
 
 Project guidelines and architectural conventions for AI coding agents and contributors working in this repository.
