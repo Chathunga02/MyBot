@@ -121,19 +121,9 @@ def load_and_split(settings: RagSettings | None = None) -> list[Document]:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    rag_settings = get_rag_settings()
-    loaded_docs = load_documents(settings=rag_settings)
-    chunks = split_documents(loaded_docs, settings=rag_settings)
-    source_files = {
-        doc.metadata.get("relative_path") or doc.metadata.get("filename")
-        for doc in loaded_docs
-    }
+    from .vectorstore import rebuild_index
 
-    print(f"Files loaded: {len(source_files)}")
-    print(f"Document sections/pages loaded: {len(loaded_docs)}")
-    print(f"Total chunks created: {len(chunks)}")
-    if chunks:
-        print(f"Sample chunk metadata: {chunks[0].metadata}")
-    else:
-        print("Sample chunk metadata: None (no chunks created)")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    summary = rebuild_index()
+    print(f"files_processed: {summary['files_processed']}")
+    print(f"chunks_created: {summary['chunks_created']}")
