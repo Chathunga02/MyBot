@@ -2,6 +2,8 @@
 
 from functools import lru_cache
 import logging
+from pathlib import Path
+from typing import Any
 
 import chromadb
 from langchain_chroma import Chroma
@@ -9,7 +11,7 @@ from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
 
 from .config import RagSettings, get_rag_settings
-from .ingest import load_and_split
+from .ingest import load_and_split, load_document, split_documents
 
 logger = logging.getLogger(__name__)
 
@@ -93,3 +95,73 @@ def rebuild_index(settings: RagSettings | None = None) -> dict[str, int]:
         active_settings.chroma_persist_dir,
     )
     return stats
+
+
+def _delete_file_chunks(persist_dir: Path, relative_path: str) -> None:
+    """Remove any existing chunks for relative_path when updating an already-indexed file."""
+    if not persist_dir.exists():
+        return
+    client = chromadb.PersistentClient(path=str(persist_dir))
+    if not any(collection.name == COLLECTION_NAME for collection in client.list_collections()):
+        return
+    collection = client.get_collection(name=COLLECTION_NAME)
+    collection.delete(where={"relative_path": relative_path})
+
+
+def index_file(file_path: Path, settings: RagSettings | None = None) -> int:
+    """Load, split, and index a single file into Chroma, replacing prior chunks for that path."""
+    active_settings = settings or get_rag_settings()
+    resolved_file = file_path.resolve()
+    resolved_docs = active_settings.docs_dir.resolve()
+    relative_path = resolved_file.relative_to(resolved_docs).as_posix()
+
+    documents = load_document(resolved_file, resolved_docs)
+    chunks = split_documents(documents, settings=active_settings)
+
+    _delete_file_chunks(active_settings.chroma_persist_dir, relative_path)
+    if not chunks:
+        return 0
+
+    vectorstore = get_vectorstore(active_settings)
+    sanitized_chunks = [_sanitize_document_metadata(chunk) for chunk in chunks]
+    vectorstore.add_documents(sanitized_chunks)
+
+    logger.info(
+        "Indexed %d chunk(s) from uploaded file '%s'.",
+        len(sanitized_chunks),
+        relative_path,
+    )
+    return len(sanitized_chunks)
+
+
+def get_rag_status(settings: RagSettings | None = None) -> dict[str, Any]:
+    """Return Chroma initialization state, total chunks, and deduplicated indexed filenames."""
+    active_settings = settings or get_rag_settings()
+    persist_dir = active_settings.chroma_persist_dir
+
+    if not persist_dir.exists():
+        return {"initialized": False, "total_chunks": 0, "indexed_files": []}
+
+    client = chromadb.PersistentClient(path=str(persist_dir))
+    if not any(collection.name == COLLECTION_NAME for collection in client.list_collections()):
+        return {"initialized": False, "total_chunks": 0, "indexed_files": []}
+
+    collection = client.get_collection(name=COLLECTION_NAME)
+    total_chunks = collection.count()
+    if total_chunks == 0:
+        return {"initialized": True, "total_chunks": 0, "indexed_files": []}
+
+    records = collection.get(include=["metadatas"])
+    filenames: set[str] = set()
+    for metadata in records.get("metadatas") or []:
+        if not isinstance(metadata, dict):
+            continue
+        name = metadata.get("filename") or metadata.get("relative_path")
+        if isinstance(name, str) and name.strip():
+            filenames.add(name.strip())
+
+    return {
+        "initialized": True,
+        "total_chunks": total_chunks,
+        "indexed_files": sorted(filenames),
+    }

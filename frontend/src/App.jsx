@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { sendChatMessage } from "./api/chatApi.js";
+import {
+  fetchRagStatus,
+  ingestDocuments,
+  sendChatMessage,
+  uploadDocument,
+} from "./api/chatApi.js";
 import ChatInput from "./components/ChatInput.jsx";
 import ChatMessage from "./components/ChatMessage.jsx";
 import "./App.css";
 
 const STARTER_PROMPTS = [
-  "Explain how LangChain connects to Groq in 3 bullet points.",
-  "Give me 5 quick tips for writing clean FastAPI endpoints.",
-  "Help me brainstorm a weekend coding project.",
+  "Summarize the key legal provisions in the indexed documents.",
+  "What statutory penalties or procedures are mentioned in the knowledge base?",
+  "List the main rights and obligations covered in the uploaded files.",
 ];
 
 function createMessageId() {
@@ -22,16 +27,36 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [activeModel, setActiveModel] = useState("");
+  const [ragStatus, setRagStatus] = useState(null);
+  const [isIngesting, setIsIngesting] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [statusNotice, setStatusNotice] = useState(null);
 
   const bottomRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  const refreshRagStatus = async (signal) => {
+    try {
+      const nextStatus = await fetchRagStatus({ signal });
+      setRagStatus(nextStatus);
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        setRagStatus(null);
+      }
+    }
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    refreshRagStatus(controller.signal);
+
     return () => {
+      controller.abort();
       abortControllerRef.current?.abort();
     };
   }, []);
@@ -57,7 +82,7 @@ export default function App() {
     setIsLoading(true);
 
     try {
-      const { reply, model } = await sendChatMessage({
+      const { reply, model, sources } = await sendChatMessage({
         message: trimmed,
         history,
         signal: controller.signal,
@@ -69,6 +94,7 @@ export default function App() {
           id: createMessageId(),
           role: "assistant",
           content: reply,
+          sources: Array.isArray(sources) ? sources : [],
         },
       ]);
 
@@ -87,6 +113,58 @@ export default function App() {
     }
   };
 
+  const handleReindex = async () => {
+    if (isIngesting || isUploading) {
+      return;
+    }
+
+    setIsIngesting(true);
+    setStatusNotice(null);
+
+    try {
+      const { filesProcessed, chunksCreated } = await ingestDocuments();
+      await refreshRagStatus();
+      setStatusNotice({
+        type: "success",
+        text: `Reindex complete: ${filesProcessed} file(s) processed, ${chunksCreated} chunk(s) indexed.`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to reindex documents.",
+      });
+    } finally {
+      setIsIngesting(false);
+    }
+  };
+
+  const handleUploadChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || isUploading || isIngesting) {
+      return;
+    }
+
+    setIsUploading(true);
+    setStatusNotice(null);
+
+    try {
+      const { filename, chunksCreated } = await uploadDocument({ file });
+      await refreshRagStatus();
+      setStatusNotice({
+        type: "success",
+        text: `Uploaded "${filename}" (${chunksCreated} chunk(s) indexed).`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to upload document.",
+      });
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
   const handleClearChat = () => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -96,6 +174,18 @@ export default function App() {
   };
 
   const canClear = messages.length > 0 || Boolean(error) || isLoading;
+  const isDocActionBusy = isIngesting || isUploading;
+
+  const ragBadgeText = ragStatus
+    ? ragStatus.totalChunks > 0
+      ? `${ragStatus.indexedFiles.length} docs · ${ragStatus.totalChunks} chunks`
+      : "No docs indexed"
+    : null;
+
+  const ragBadgeTitle =
+    ragStatus?.indexedFiles?.length > 0
+      ? `Indexed files: ${ragStatus.indexedFiles.join(", ")}`
+      : "Knowledge base index status";
 
   return (
     <div className="app-shell">
@@ -107,26 +197,78 @@ export default function App() {
               {activeModel}
             </span>
           ) : (
-            <span className="chat-subtitle">LangChain + Groq Chat</span>
+            <span className="chat-subtitle">Legal RAG Assistant</span>
+          )}
+          {ragBadgeText && (
+            <span className="rag-status-badge" title={ragBadgeTitle}>
+              {ragBadgeText}
+            </span>
           )}
         </div>
-        <button
-          type="button"
-          className="clear-button"
-          onClick={handleClearChat}
-          disabled={!canClear}
-        >
-          Clear chat
-        </button>
+
+        <div className="chat-header__actions">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt,.md"
+            onChange={handleUploadChange}
+            hidden
+          />
+          <button
+            type="button"
+            className="header-button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isDocActionBusy}
+          >
+            {isUploading ? "Uploading..." : "Upload Doc"}
+          </button>
+          <button
+            type="button"
+            className="header-button"
+            onClick={handleReindex}
+            disabled={isDocActionBusy}
+          >
+            {isIngesting ? "Reindexing..." : "Reindex Docs"}
+          </button>
+          <button
+            type="button"
+            className="clear-button"
+            onClick={handleClearChat}
+            disabled={!canClear}
+          >
+            Clear chat
+          </button>
+        </div>
       </header>
+
+      {statusNotice && (
+        <div
+          className={`status-banner ${
+            statusNotice.type === "error"
+              ? "status-banner--error"
+              : "status-banner--success"
+          }`}
+          role="status"
+        >
+          <span className="status-banner__text">{statusNotice.text}</span>
+          <button
+            type="button"
+            className="status-banner__dismiss"
+            onClick={() => setStatusNotice(null)}
+            aria-label="Dismiss notification"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <main className="chat-main" aria-live="polite">
         {messages.length === 0 ? (
           <section className="empty-state">
-            <h2 className="empty-state__title">Start a conversation</h2>
+            <h2 className="empty-state__title">Legal Knowledge Base Chat</h2>
             <p className="empty-state__description">
-              Send a message below to chat with the FastAPI + LangChain + Groq
-              backend.
+              Ask questions grounded in your indexed documents, or upload new
+              files using the controls above.
             </p>
             <div className="starter-list">
               {STARTER_PROMPTS.map((prompt) => (
@@ -184,6 +326,11 @@ export default function App() {
 
       <footer className="chat-footer">
         <ChatInput onSend={handleSend} isLoading={isLoading} />
+        <p className="legal-disclaimer">
+          For legal research purposes only. Answers are generated from the local
+          legal knowledge base and do not constitute formal legal advice or
+          representation.
+        </p>
       </footer>
     </div>
   );

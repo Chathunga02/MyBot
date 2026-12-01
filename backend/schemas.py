@@ -44,8 +44,41 @@ class ChatRequest(BaseModel):
         return stripped
 
 
+class SourceCitation(BaseModel):
+    """A retrieved source chunk citation returned alongside a chat reply."""
+
+    filename: str
+    page: int | None = None
+    snippet: str
+
+
 class ChatResponse(BaseModel):
     """Response payload for POST /chat."""
 
     reply: str
     model: str
+    sources: list[SourceCitation] = Field(default_factory=list)
+
+
+class IngestResponse(BaseModel):
+    """Response payload for POST /ingest."""
+
+    status: Literal["ok"] = "ok"
+    files_processed: int
+    chunks_created: int
+
+
+class UploadResponse(BaseModel):
+    """Response payload for POST /upload."""
+
+    status: Literal["ok"] = "ok"
+    filename: str
+    chunks_created: int
+
+
+class RagStatusResponse(BaseModel):
+    """Response payload for GET /rag/status."""
+
+    initialized: bool
+    total_chunks: int
+    indexed_files: list[str] = Field(default_factory=list)

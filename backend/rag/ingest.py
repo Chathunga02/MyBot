@@ -21,14 +21,21 @@ SUPPORTED_LOADERS: dict[str, LoaderFactory] = {
     ".md": lambda path: TextLoader(str(path), encoding="utf-8"),
 }
 
+SUPPORTED_EXTENSIONS = frozenset(SUPPORTED_LOADERS.keys())
+
 IGNORED_FILENAMES = {".gitkeep"}
+
+
+def is_supported_extension(filename_or_path: str | Path) -> bool:
+    """Return True if the given filename or path has a supported document extension."""
+    return Path(filename_or_path).suffix.lower() in SUPPORTED_EXTENSIONS
 
 
 def _is_ignored_file(file_path: Path, docs_dir: Path) -> bool:
     """Return True for directory placeholders that should not be indexed."""
     if file_path.name in IGNORED_FILENAMES:
         return True
-    return file_path == docs_dir / "README.md"
+    return file_path.resolve() == (docs_dir.resolve() / "README.md")
 
 
 def _normalize_page(raw_page: object, suffix: str) -> int | None:
@@ -42,16 +49,33 @@ def _normalize_page(raw_page: object, suffix: str) -> int | None:
 
 def _normalize_metadata(doc: Document, file_path: Path, docs_dir: Path) -> Document:
     """Clean chunk metadata for UI-ready citations."""
-    relative_path = file_path.relative_to(docs_dir).as_posix()
-    suffix = file_path.suffix.lower()
+    resolved_file = file_path.resolve()
+    resolved_docs = docs_dir.resolve()
+    relative_path = resolved_file.relative_to(resolved_docs).as_posix()
+    suffix = resolved_file.suffix.lower()
 
     metadata = dict(doc.metadata)
-    metadata["filename"] = file_path.name
+    metadata["filename"] = resolved_file.name
     metadata["relative_path"] = relative_path
     metadata["source"] = relative_path
     metadata["page"] = _normalize_page(metadata.get("page"), suffix)
 
     return Document(page_content=doc.page_content, metadata=metadata)
+
+
+def load_document(file_path: Path, docs_dir: Path) -> list[Document]:
+    """Load a single supported document and normalize its citation metadata."""
+    resolved_file = file_path.resolve()
+    if not resolved_file.is_file():
+        raise FileNotFoundError(f"Document not found: {resolved_file.name}")
+
+    suffix = resolved_file.suffix.lower()
+    loader_factory = SUPPORTED_LOADERS.get(suffix)
+    if loader_factory is None:
+        raise ValueError(f"Unsupported file format: {suffix or '<no extension>'}")
+
+    loaded = loader_factory(resolved_file).load()
+    return [_normalize_metadata(doc, resolved_file, docs_dir) for doc in loaded]
 
 
 def load_documents(settings: RagSettings | None = None) -> list[Document]:
@@ -69,8 +93,7 @@ def load_documents(settings: RagSettings | None = None) -> list[Document]:
             continue
 
         suffix = file_path.suffix.lower()
-        loader_factory = SUPPORTED_LOADERS.get(suffix)
-        if loader_factory is None:
+        if suffix not in SUPPORTED_LOADERS:
             logger.warning(
                 "Skipping unsupported file format '%s': %s",
                 suffix or "<no extension>",
@@ -78,9 +101,8 @@ def load_documents(settings: RagSettings | None = None) -> list[Document]:
             )
             continue
 
-        loader = loader_factory(file_path)
         try:
-            loaded = loader.load()
+            documents.extend(load_document(file_path, docs_dir))
         except Exception as exc:
             logger.warning(
                 "Failed to load document '%s': %s",
@@ -88,7 +110,6 @@ def load_documents(settings: RagSettings | None = None) -> list[Document]:
                 exc,
             )
             continue
-        documents.extend(_normalize_metadata(doc, file_path, docs_dir) for doc in loaded)
 
     if not documents:
         logger.info("No supported documents found in %s.", docs_dir)

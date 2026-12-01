@@ -6,10 +6,15 @@ from typing import Any
 from .config import RagSettings, get_rag_settings
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "SUPPORTED_EXTENSIONS": (".ingest", "SUPPORTED_EXTENSIONS"),
     "answer_question": (".retriever", "answer_question"),
     "get_embeddings": (".vectorstore", "get_embeddings"),
+    "get_rag_status": (".vectorstore", "get_rag_status"),
     "get_vectorstore": (".vectorstore", "get_vectorstore"),
+    "index_file": (".vectorstore", "index_file"),
+    "is_supported_extension": (".ingest", "is_supported_extension"),
     "load_and_split": (".ingest", "load_and_split"),
+    "load_document": (".ingest", "load_document"),
     "load_documents": (".ingest", "load_documents"),
     "rebuild_index": (".vectorstore", "rebuild_index"),
     "retrieve_context": (".retriever", "retrieve_context"),

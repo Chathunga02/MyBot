@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_groq import ChatGroq
 
 from .config import RagSettings, get_rag_settings
-from .vectorstore import get_vectorstore
+from .vectorstore import get_rag_status, get_vectorstore
 
 try:
     from ..chat_service import MissingApiKeyError, UpstreamChatError, _extract_reply_text
@@ -127,8 +127,14 @@ def retrieve_context(
         return "", []
 
     active_settings = settings or get_rag_settings()
-    top_k = k if k is not None and k > 0 else active_settings.rag_top_k
-    fetch_k = max(DEFAULT_MMR_FETCH_K, top_k)
+    rag_status = get_rag_status(active_settings)
+    total_chunks = rag_status["total_chunks"]
+    if total_chunks == 0:
+        return "", []
+
+    requested_k = k if k is not None and k > 0 else active_settings.rag_top_k
+    top_k = min(requested_k, total_chunks)
+    fetch_k = min(max(DEFAULT_MMR_FETCH_K, top_k), total_chunks)
 
     vectorstore = get_vectorstore(active_settings)
     retriever = vectorstore.as_retriever(
@@ -180,6 +186,18 @@ def answer_question(
         raise MissingApiKeyError("GROQ_API_KEY is not configured on the server.")
 
     active_rag_settings = rag_settings or get_rag_settings()
+    rag_status = get_rag_status(active_rag_settings)
+    if rag_status["total_chunks"] == 0:
+        return {
+            "reply": (
+                "The local legal knowledge base is currently empty or not yet indexed. "
+                "Please upload a supported document (`.pdf`, `.docx`, `.txt`, `.md`) or "
+                "click **Reindex Docs** to index files in `backend/docs/` before asking questions."
+            ),
+            "model": app_settings.groq_model,
+            "sources": [],
+        }
+
     prior_history = list(history or [])
 
     try:
